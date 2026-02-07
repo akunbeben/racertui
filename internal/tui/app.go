@@ -361,11 +361,43 @@ func (a *App) joinRoomByCode(code string) {
 	}
 
 	a.client = client
+	a.playerID = client.PlayerID()
+
+	// Set up message handler for future updates
+	a.client.OnMessage(func(msg *network.Message) {
+		switch msg.Type {
+		case network.MsgPlayerJoined:
+			var payload network.PlayerJoinedPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				players := a.lobbyModel.players
+				players = append(players, payload.Player)
+				a.lobbyModel.SetPlayers(players)
+			}
+		case network.MsgPlayerLeft:
+			var payload network.PlayerLeftPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				players := a.lobbyModel.players
+				for i, p := range players {
+					if p.ID == payload.PlayerID {
+						players = append(players[:i], players[i+1:]...)
+						break
+					}
+				}
+				a.lobbyModel.SetPlayers(players)
+			}
+		case network.MsgGameStart:
+			var payload network.GameStartPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				a.startMultiplayerGameFromServer(payload.Text)
+			}
+		}
+	})
+
 	a.client.Start()
 
-	// Wait for room joined
-	// For simplicity, we'll show lobby immediately
+	// Show lobby with initial player list from join response
 	a.lobbyModel = NewLobbyModel(room.Code, room.RoomName, room.MasterIP, false, room.MaxPlayers)
+	a.lobbyModel.SetPlayers(client.Players())
 	a.screen = ScreenLobby
 }
 
@@ -378,16 +410,11 @@ func (a *App) joinRoomByAddress(address string) {
 	}
 
 	a.client = client
+	a.playerID = client.PlayerID()
 
-	// Set up message handler to update lobby
+	// Set up message handler for future updates
 	a.client.OnMessage(func(msg *network.Message) {
 		switch msg.Type {
-		case network.MsgRoomJoined:
-			var payload network.RoomJoinedPayload
-			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
-				a.playerID = payload.PlayerID
-				a.lobbyModel.SetPlayers(payload.Players)
-			}
 		case network.MsgPlayerJoined:
 			var payload network.PlayerJoinedPayload
 			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
@@ -420,8 +447,9 @@ func (a *App) joinRoomByAddress(address string) {
 
 	a.client.Start()
 
-	// For local mode, show address as room identifier
+	// For local mode, show address as room identifier with initial player list
 	a.lobbyModel = NewLobbyModel(address, "Local Game", address, false, 8)
+	a.lobbyModel.SetPlayers(client.Players())
 	a.screen = ScreenLobby
 }
 
