@@ -8,7 +8,6 @@ import (
 	"time"
 )
 
-// Client connects to a game server
 type Client struct {
 	conn       net.Conn
 	playerID   string
@@ -19,7 +18,6 @@ type Client struct {
 	mu         sync.Mutex
 }
 
-// NewClient creates a new game client
 func NewClient(addr string, playerName string) (*Client, error) {
 	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
 	if err != nil {
@@ -31,13 +29,11 @@ func NewClient(addr string, playerName string) (*Client, error) {
 		playerName: playerName,
 	}
 
-	// Send join request
 	if err := Send(conn, MsgJoinRoom, JoinRoomPayload{PlayerName: playerName}); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("send join: %w", err)
 	}
 
-	// Wait for response
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	msg, err := ReadMessage(conn)
 	if err != nil {
@@ -50,7 +46,7 @@ func NewClient(addr string, playerName string) (*Client, error) {
 		conn.Close()
 		var payload ErrorPayload
 		if err := json.Unmarshal(msg.Payload, &payload); err != nil {
-			return nil, fmt.Errorf("parse error: %w", err)
+			return nil, fmt.Errorf("server error: parse failed")
 		}
 		return nil, fmt.Errorf("server error: %s", payload.Message)
 	}
@@ -60,37 +56,20 @@ func NewClient(addr string, playerName string) (*Client, error) {
 		return nil, fmt.Errorf("unexpected response: %s", msg.Type)
 	}
 
-	// Parse response
-	var roomPayload RoomJoinedPayload
-	if err := json.Unmarshal(msg.Payload, &roomPayload); err != nil {
-		conn.Close()
-		return nil, fmt.Errorf("parse room joined: %w", err)
+	var payload RoomJoinedPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		return nil, fmt.Errorf("parse room_joined: %w", err)
 	}
-
-	c.playerID = roomPayload.PlayerID
-	c.players = roomPayload.Players
+	c.playerID = payload.PlayerID
+	c.players = payload.Players
 
 	return c, nil
 }
 
-// PlayerID returns this client's player ID
-func (c *Client) PlayerID() string {
-	return c.playerID
-}
+func (c *Client) PlayerID() string                { return c.playerID }
+func (c *Client) Players() []PlayerInfo           { return c.players }
+func (c *Client) OnMessage(fn func(msg *Message)) { c.onMessage = fn }
 
-// Players returns the list of players
-func (c *Client) Players() []PlayerInfo {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.players
-}
-
-// OnMessage sets the message handler
-func (c *Client) OnMessage(fn func(msg *Message)) {
-	c.onMessage = fn
-}
-
-// Start begins listening for messages
 func (c *Client) Start() {
 	go c.readLoop()
 }
@@ -108,7 +87,6 @@ func (c *Client) readLoop() {
 			return
 		}
 
-		// Handle player list updates
 		c.mu.Lock()
 		switch msg.Type {
 		case MsgPlayerJoined:
@@ -135,12 +113,10 @@ func (c *Client) readLoop() {
 	}
 }
 
-// Send sends a message to the server
 func (c *Client) Send(msgType MessageType, payload interface{}) error {
 	return Send(c.conn, msgType, payload)
 }
 
-// SendProgress sends progress update
 func (c *Client) SendProgress(position, correct, incorrect int, wpm float64) error {
 	return c.Send(MsgPlayerProgress, PlayerProgressPayload{
 		PlayerID:  c.playerID,
@@ -151,7 +127,6 @@ func (c *Client) SendProgress(position, correct, incorrect int, wpm float64) err
 	})
 }
 
-// SendFinished sends completion message
 func (c *Client) SendFinished(wpm, accuracy float64) error {
 	return c.Send(MsgPlayerFinished, PlayerFinishedPayload{
 		PlayerID: c.playerID,
@@ -160,7 +135,6 @@ func (c *Client) SendFinished(wpm, accuracy float64) error {
 	})
 }
 
-// Close disconnects from the server
 func (c *Client) Close() error {
 	c.closed = true
 	return c.conn.Close()
