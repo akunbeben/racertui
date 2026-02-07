@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"net"
 	"os"
 	"time"
@@ -14,6 +15,18 @@ import (
 	"github.com/akunbeben/racertui/internal/storage"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+var randomNames = []string{
+	"Speedy", "Ninja", "Flash", "Bolt", "Rocket",
+	"Typer", "Keymaster", "Finger", "Swift", "Racer",
+	"Hunter", "Shadow", "Blaze", "Thunder", "Storm",
+	"Viper", "Cobra", "Eagle", "Falcon", "Hawk",
+}
+
+func generateRandomName() string {
+	rand.Seed(time.Now().UnixNano())
+	return randomNames[rand.Intn(len(randomNames))] + fmt.Sprintf("%d", rand.Intn(1000))
+}
 
 // Screen represents different app screens
 type Screen int
@@ -75,12 +88,19 @@ func NewApp() *App {
 
 	h, _ := storage.NewHistory()
 
+	// Set default player name if not configured
+	playerName := cfg.PlayerName
+	if playerName == "" {
+		playerName = generateRandomName()
+	}
+
 	return &App{
 		screen:             ScreenMenu,
 		menuItems:          []string{"Single Player", "Multiplayer", "History", "Quit"},
 		firebase:           fb,
 		firebaseConfigured: fbConfigured,
 		localMode:          localMode,
+		playerName:         playerName,
 		history:            h,
 	}
 }
@@ -272,6 +292,11 @@ func (a *App) handleMultiplayerGameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // Multiplayer helper methods
 
 func (a *App) createRoom() {
+	// Ensure playerName is set
+	if a.playerName == "" {
+		a.playerName = generateRandomName()
+	}
+
 	a.roomCode = signaling.GenerateRoomCode()
 	a.roomName = a.playerName + "'s Room"
 
