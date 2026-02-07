@@ -28,6 +28,9 @@ func generateRandomName() string {
 	return randomNames[rand.Intn(len(randomNames))] + fmt.Sprintf("%d", rand.Intn(1000))
 }
 
+// refreshMsg triggers a UI refresh
+type refreshMsg struct{}
+
 // Screen represents different app screens
 type Screen int
 
@@ -118,6 +121,13 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		a.width = msg.Width
 		a.height = msg.Height
+	case refreshMsg:
+		// Trigger re-render by returning nil, but continue timer if in lobby
+		if a.screen == ScreenLobby {
+			return a, tea.Tick(time.Second, func(t time.Time) tea.Msg {
+				return refreshMsg{}
+			})
+		}
 	}
 	return a, nil
 }
@@ -260,10 +270,16 @@ func (a *App) handleLobbyInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if leave {
 		a.leaveRoom()
 		a.screen = ScreenMultiplayerMenu
+		return a, nil
 	} else if start {
 		a.startMultiplayerGame()
+		return a, nil
 	}
-	return a, nil
+
+	// Auto-refresh lobby every 500ms to show updated player list
+	return a, tea.Tick(time.Millisecond*500, func(t time.Time) tea.Msg {
+		return refreshMsg{}
+	})
 }
 
 func (a *App) handleMultiplayerGameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
