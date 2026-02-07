@@ -26,6 +26,7 @@ type Server struct {
 	roomCode     string
 	roomName     string
 	maxPlayers   int
+	roomMasterID string
 	onMessage    func(playerID string, msg *Message)
 	onConnect    func(player *Player)
 	onDisconnect func(playerID string)
@@ -40,19 +41,32 @@ type Player struct {
 }
 
 // NewServer creates a new game server
-func NewServer(cfg ServerConfig) (*Server, error) {
+func NewServer(cfg ServerConfig, roomMasterName string) (*Server, error) {
 	listener, err := net.Listen("tcp", "0.0.0.0:"+fmt.Sprintf("%d", cfg.Port))
 	if err != nil {
 		return nil, fmt.Errorf("listen: %w", err)
 	}
 
-	return &Server{
+	s := &Server{
 		listener:   listener,
 		players:    make(map[string]*Player),
 		roomCode:   cfg.RoomCode,
 		roomName:   cfg.RoomName,
 		maxPlayers: cfg.MaxPlayers,
-	}, nil
+	}
+
+	// Add room master as virtual player
+	if roomMasterName != "" {
+		roomMaster := &Player{
+			ID:   uuid.New().String(),
+			Name: roomMasterName,
+			Conn: nil, // Virtual player, no connection
+		}
+		s.players[roomMaster.ID] = roomMaster
+		s.roomMasterID = roomMaster.ID
+	}
+
+	return s, nil
 }
 
 // Addr returns the server address
@@ -139,6 +153,11 @@ func (s *Server) handleConnection(conn net.Conn) {
 		Conn: conn,
 	}
 	s.players[player.ID] = player
+
+	// Set room master if first player
+	if s.roomMasterID == "" {
+		s.roomMasterID = player.ID
+	}
 	s.playersMu.Unlock()
 
 	// Notify room master about new player
@@ -153,9 +172,7 @@ func (s *Server) handleConnection(conn net.Conn) {
 	})
 
 	// Broadcast player joined
-	s.Broadcast(MsgPlayerJoined, PlayerJoinedPayload{
-		Player: PlayerInfo{ID: player.ID, Name: player.Name},
-	}, player.ID)
+	s.Broadcast(MsgPlayerJoined, PlayerJoinedPayload{Player: PlayerInfo{ID: player.ID, Name: player.Name}}, player.ID)
 
 	// Message loop
 	for {
@@ -188,7 +205,7 @@ func (s *Server) Broadcast(msgType MessageType, payload interface{}, excludeID s
 	defer s.playersMu.RUnlock()
 
 	for id, player := range s.players {
-		if id != excludeID {
+		if id != excludeID && player.Conn != nil {
 			Send(player.Conn, msgType, payload)
 		}
 	}
@@ -222,6 +239,7 @@ func (s *Server) getPlayerList() []PlayerInfo {
 	defer s.playersMu.RUnlock()
 	result := make([]PlayerInfo, 0, len(s.players))
 	for _, p := range s.players {
+		// Include all players (including room master with nil Conn)
 		result = append(result, PlayerInfo{ID: p.ID, Name: p.Name})
 	}
 	return result

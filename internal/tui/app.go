@@ -322,7 +322,7 @@ func (a *App) createRoom() {
 		RoomName:   a.roomName,
 		MaxPlayers: 8,
 		Port:       0,
-	})
+	}, a.playerName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create server: %v\n", err)
 		a.screen = ScreenMultiplayerMenu
