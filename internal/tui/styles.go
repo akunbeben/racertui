@@ -29,21 +29,14 @@ var (
 			Italic(true)
 )
 
-// CenterLayout centers content vertically in the terminal
-// Text remains left-aligned
+// CenterLayout centers content box in the terminal
+// The content box is centered, but text inside remains left-aligned
 func CenterLayout(width, height int, content string) string {
-	// Calculate vertical padding to center content
-	contentHeight := lipgloss.Height(content)
-	verticalPadding := (height - contentHeight) / 2
-	if verticalPadding < 0 {
-		verticalPadding = 0
-	}
-
-	// Apply vertical padding and left-align horizontally
-	return lipgloss.NewStyle().
-		PaddingTop(verticalPadding).
-		PaddingLeft(2).
-		Width(width).
+	// First, wrap content in a box that's left-aligned internally
+	contentBox := lipgloss.NewStyle().
 		Align(lipgloss.Left).
 		Render(content)
+
+	// Then center that box in the terminal
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, contentBox)
 }
