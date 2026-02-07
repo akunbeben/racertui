@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/akunbeben/racertui/internal/game"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -26,6 +27,11 @@ type App struct {
 	width      int
 	height     int
 	quitting   bool
+
+	// Game state
+	gameModel    *GameModel
+	resultsModel *ResultsModel
+	lastStats    game.Stats
 }
 
 // NewApp creates a new application
@@ -54,8 +60,26 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	// Global quit
+	if msg.String() == "ctrl+c" {
+		a.quitting = true
+		return a, tea.Quit
+	}
+
+	switch a.screen {
+	case ScreenMenu:
+		return a.handleMenuInput(msg)
+	case ScreenSinglePlayer:
+		return a.handleGameInput(msg)
+	case ScreenResults:
+		return a.handleResultsInput(msg)
+	}
+	return a, nil
+}
+
+func (a *App) handleMenuInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
-	case "ctrl+c", "q":
+	case "q":
 		a.quitting = true
 		return a, tea.Quit
 	case "up", "k":
@@ -75,6 +99,7 @@ func (a *App) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (a *App) selectMenuItem() (tea.Model, tea.Cmd) {
 	switch a.menuCursor {
 	case 0: // Single Player
+		a.gameModel = NewGameModel(20)
 		a.screen = ScreenSinglePlayer
 	case 1: // Multiplayer
 		a.screen = ScreenMultiplayerMenu
@@ -83,6 +108,26 @@ func (a *App) selectMenuItem() (tea.Model, tea.Cmd) {
 	case 3: // Quit
 		a.quitting = true
 		return a, tea.Quit
+	}
+	return a, nil
+}
+
+func (a *App) handleGameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	finished, cmd := a.gameModel.Update(msg)
+	if finished && a.gameModel.IsFinished() {
+		a.lastStats = a.gameModel.Stats()
+		a.resultsModel = NewResultsModel(a.lastStats)
+		a.screen = ScreenResults
+	} else if finished {
+		// Game aborted (e.g. Esc pressed)
+		a.screen = ScreenMenu
+	}
+	return a, cmd
+}
+
+func (a *App) handleResultsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.resultsModel.Update(msg) {
+		a.screen = ScreenMenu
 	}
 	return a, nil
 }
@@ -96,9 +141,18 @@ func (a *App) View() string {
 	switch a.screen {
 	case ScreenMenu:
 		return a.renderMenu()
-	default:
-		return "Screen not implemented\n"
+	case ScreenSinglePlayer:
+		if a.gameModel != nil {
+			return a.gameModel.View()
+		}
+	case ScreenResults:
+		if a.resultsModel != nil {
+			return a.resultsModel.View()
+		}
+	case ScreenMultiplayerMenu:
+		return "Multiplayer coming soon!\n\n" + HelpStyle.Render("Press q to quit")
 	}
+	return "Screen not implemented\n"
 }
 
 func (a *App) renderMenu() string {

@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/akunbeben/racertui/internal/game"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -16,6 +17,15 @@ type ResultsModel struct {
 // NewResultsModel creates a results screen
 func NewResultsModel(stats game.Stats) *ResultsModel {
 	return &ResultsModel{stats: stats}
+}
+
+// Update handles input for the results screen
+func (r *ResultsModel) Update(msg tea.KeyMsg) (quit bool) {
+	switch msg.String() {
+	case "enter", "q", "esc":
+		return true
+	}
+	return false
 }
 
 // View renders the results

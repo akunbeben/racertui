@@ -27,6 +27,8 @@ func (g *GameModel) Update(msg tea.KeyMsg) (finished bool, cmd tea.Cmd) {
 	switch msg.String() {
 	case "ctrl+c":
 		return true, nil
+	case "esc":
+		return true, nil
 	case "backspace":
 		g.game.Backspace()
 	default:
