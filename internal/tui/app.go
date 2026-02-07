@@ -339,6 +339,31 @@ func (a *App) createRoom() {
 		}
 	})
 
+	// Set up connect/disconnect handlers to update lobby
+	a.server.OnConnect(func(player *network.Player) {
+		if a.lobbyModel != nil {
+			// Convert []*Player to []PlayerInfo
+			players := a.server.GetPlayers()
+			playerInfos := make([]network.PlayerInfo, len(players))
+			for i, p := range players {
+				playerInfos[i] = network.PlayerInfo{ID: p.ID, Name: p.Name}
+			}
+			a.lobbyModel.SetPlayers(playerInfos)
+		}
+	})
+
+	a.server.OnDisconnect(func(playerID string) {
+		if a.lobbyModel != nil {
+			// Convert []*Player to []PlayerInfo
+			players := a.server.GetPlayers()
+			playerInfos := make([]network.PlayerInfo, len(players))
+			for i, p := range players {
+				playerInfos[i] = network.PlayerInfo{ID: p.ID, Name: p.Name}
+			}
+			a.lobbyModel.SetPlayers(playerInfos)
+		}
+	})
+
 	a.server.Start()
 
 	// Wait for server to be ready

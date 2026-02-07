@@ -20,14 +20,16 @@ type ServerConfig struct {
 
 // Server is a TCP game server (room master)
 type Server struct {
-	listener   net.Listener
-	players    map[string]*Player
-	playersMu  sync.RWMutex
-	roomCode   string
-	roomName   string
-	maxPlayers int
-	onMessage  func(playerID string, msg *Message)
-	closed     bool
+	listener     net.Listener
+	players      map[string]*Player
+	playersMu    sync.RWMutex
+	roomCode     string
+	roomName     string
+	maxPlayers   int
+	onMessage    func(playerID string, msg *Message)
+	onConnect    func(player *Player)
+	onDisconnect func(playerID string)
+	closed       bool
 }
 
 // Player represents a connected player
@@ -61,6 +63,16 @@ func (s *Server) Addr() net.Addr {
 // OnMessage sets the message handler
 func (s *Server) OnMessage(fn func(playerID string, msg *Message)) {
 	s.onMessage = fn
+}
+
+// OnConnect sets the connect handler
+func (s *Server) OnConnect(fn func(player *Player)) {
+	s.onConnect = fn
+}
+
+// OnDisconnect sets the disconnect handler
+func (s *Server) OnDisconnect(fn func(playerID string)) {
+	s.onDisconnect = fn
 }
 
 // Start begins accepting connections
@@ -129,6 +141,11 @@ func (s *Server) handleConnection(conn net.Conn) {
 	s.players[player.ID] = player
 	s.playersMu.Unlock()
 
+	// Notify room master about new player
+	if s.onConnect != nil {
+		s.onConnect(player)
+	}
+
 	// Send room joined
 	Send(conn, MsgRoomJoined, RoomJoinedPayload{
 		PlayerID: player.ID,
@@ -156,6 +173,11 @@ func (s *Server) handleConnection(conn net.Conn) {
 	s.playersMu.Lock()
 	delete(s.players, player.ID)
 	s.playersMu.Unlock()
+
+	// Notify room master about player leaving
+	if s.onDisconnect != nil {
+		s.onDisconnect(player.ID)
+	}
 
 	s.Broadcast(MsgPlayerLeft, PlayerLeftPayload{PlayerID: player.ID}, "")
 }
