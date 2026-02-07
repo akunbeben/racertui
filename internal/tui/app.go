@@ -289,6 +289,31 @@ func (a *App) createRoom() {
 	}
 
 	a.server = server
+
+	// Set up message handler for server to track players
+	a.server.OnMessage(func(playerID string, msg *network.Message) {
+		switch msg.Type {
+		case network.MsgPlayerProgress:
+			var payload network.PlayerProgressPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				if a.multiplayerGame != nil {
+					a.multiplayerGame.UpdatePlayerState(payload)
+				}
+				// Broadcast to all other players
+				a.server.Broadcast(network.MsgGameState, network.GameStatePayload{
+					Players: []network.PlayerProgressPayload{payload},
+				}, playerID)
+			}
+		case network.MsgPlayerFinished:
+			var payload network.PlayerFinishedPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				if a.multiplayerGame != nil {
+					a.multiplayerGame.SetPlayerFinished(payload.PlayerID, 0) // Position calculated later
+				}
+			}
+		}
+	})
+
 	a.server.Start()
 
 	// Wait for server to be ready
