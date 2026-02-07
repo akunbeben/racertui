@@ -28,3 +28,8 @@ var (
 			Foreground(ColorSecondary).
 			Italic(true)
 )
+
+// CenterLayout centers content in the terminal
+func CenterLayout(width, height int, content string) string {
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, content)
+}

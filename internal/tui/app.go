@@ -419,37 +419,42 @@ func (a *App) View() string {
 		return "Goodbye!\n"
 	}
 
+	var content string
 	switch a.screen {
 	case ScreenMenu:
-		return a.renderMenu()
+		content = a.renderMenu()
 	case ScreenSinglePlayer:
 		if a.gameModel != nil {
-			return a.gameModel.View()
+			content = a.gameModel.View()
 		}
 	case ScreenResults:
 		if a.resultsModel != nil {
-			return a.resultsModel.View()
+			content = a.resultsModel.View()
 		}
 	case ScreenMultiplayerMenu:
 		if a.multiplayerMenu != nil {
-			return a.multiplayerMenu.View()
+			content = a.multiplayerMenu.View()
 		}
 	case ScreenCreateRoom:
-		return "Creating room...\n"
+		content = "Creating room..."
 	case ScreenJoinRoom:
 		if a.joinModel != nil {
-			return a.joinModel.View()
+			content = a.joinModel.View()
 		}
 	case ScreenLobby:
 		if a.lobbyModel != nil {
-			return a.lobbyModel.View()
+			content = a.lobbyModel.View()
 		}
 	case ScreenMultiplayerGame:
 		if a.multiplayerGame != nil {
-			return a.multiplayerGame.View()
+			content = a.multiplayerGame.View()
 		}
+	default:
+		content = "Screen not implemented"
 	}
-	return "Screen not implemented\n"
+
+	// Center the content
+	return CenterLayout(a.width, a.height, content)
 }
 
 func (a *App) renderMenu() string {
