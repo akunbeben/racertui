@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -352,6 +353,46 @@ func (a *App) joinRoomByAddress(address string) {
 	}
 
 	a.client = client
+
+	// Set up message handler to update lobby
+	a.client.OnMessage(func(msg *network.Message) {
+		switch msg.Type {
+		case network.MsgRoomJoined:
+			var payload network.RoomJoinedPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				a.playerID = payload.PlayerID
+				a.lobbyModel.SetPlayers(payload.Players)
+			}
+		case network.MsgPlayerJoined:
+			var payload network.PlayerJoinedPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				// Add new player to lobby
+				players := a.lobbyModel.players
+				players = append(players, payload.Player)
+				a.lobbyModel.SetPlayers(players)
+			}
+		case network.MsgPlayerLeft:
+			var payload network.PlayerLeftPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				// Remove player from lobby
+				players := a.lobbyModel.players
+				for i, p := range players {
+					if p.ID == payload.PlayerID {
+						players = append(players[:i], players[i+1:]...)
+						break
+					}
+				}
+				a.lobbyModel.SetPlayers(players)
+			}
+		case network.MsgGameStart:
+			// Handle game start
+			var payload network.GameStartPayload
+			if err := json.Unmarshal(msg.Payload, &payload); err == nil {
+				a.startMultiplayerGameFromServer(payload.Text)
+			}
+		}
+	})
+
 	a.client.Start()
 
 	// For local mode, show address as room identifier
@@ -380,6 +421,14 @@ func (a *App) startMultiplayerGame() {
 			Text:      text,
 			Countdown: 3,
 		})
+		a.screen = ScreenMultiplayerGame
+	}
+}
+
+func (a *App) startMultiplayerGameFromServer(text string) {
+	// Guest receives game start from server
+	if a.client != nil {
+		a.multiplayerGame = NewMultiplayerGameModel(text, a.playerID, a.client.Players())
 		a.screen = ScreenMultiplayerGame
 	}
 }
