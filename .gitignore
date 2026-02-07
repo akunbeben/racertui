@@ -1,1 +1,6 @@
 .worktrees/
+/racertui
+*.exe
+.DS_Store
+.idea/
+.vscode/

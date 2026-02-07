@@ -1,7 +1,14 @@
 package tui
 
 import (
+	"fmt"
+	"os"
+
+	"github.com/akunbeben/racertui/internal/config"
 	"github.com/akunbeben/racertui/internal/game"
+	"github.com/akunbeben/racertui/internal/network"
+	"github.com/akunbeben/racertui/internal/signaling"
+	"github.com/akunbeben/racertui/internal/storage"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -15,7 +22,7 @@ const (
 	ScreenCreateRoom
 	ScreenJoinRoom
 	ScreenLobby
-	ScreenGame
+	ScreenMultiplayerGame
 	ScreenResults
 )
 
@@ -32,13 +39,37 @@ type App struct {
 	gameModel    *GameModel
 	resultsModel *ResultsModel
 	lastStats    game.Stats
+
+	// Multiplayer state
+	firebase        *signaling.Firebase
+	server          *network.Server
+	client          *network.Client
+	roomCode        string
+	roomName        string
+	playerID        string
+	playerName      string
+	multiplayerGame *MultiplayerGameModel
+	lobbyModel      *LobbyModel
+	joinModel       *JoinRoomModel
+	multiplayerMenu *MultiplayerMenuModel
+	historyModel    *HistoryModel
+
+	// Storage
+	history *storage.History
 }
 
 // NewApp creates a new application
 func NewApp() *App {
+	cfg, _ := config.Load()
+	fb := signaling.NewFirebase(cfg.FirebaseURL)
+
+	h, _ := storage.NewHistory()
+
 	return &App{
 		screen:    ScreenMenu,
 		menuItems: []string{"Single Player", "Multiplayer", "History", "Quit"},
+		firebase:  fb,
+		history:   h,
 	}
 }
 
@@ -63,6 +94,7 @@ func (a *App) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	// Global quit
 	if msg.String() == "ctrl+c" {
 		a.quitting = true
+		a.cleanupMultiplayer()
 		return a, tea.Quit
 	}
 
@@ -71,6 +103,16 @@ func (a *App) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return a.handleMenuInput(msg)
 	case ScreenSinglePlayer:
 		return a.handleGameInput(msg)
+	case ScreenMultiplayerMenu:
+		return a.handleMultiplayerMenuInput(msg)
+	case ScreenCreateRoom:
+		return a.handleCreateRoomInput(msg)
+	case ScreenJoinRoom:
+		return a.handleJoinRoomInput(msg)
+	case ScreenLobby:
+		return a.handleLobbyInput(msg)
+	case ScreenMultiplayerGame:
+		return a.handleMultiplayerGameInput(msg)
 	case ScreenResults:
 		return a.handleResultsInput(msg)
 	}
@@ -102,9 +144,11 @@ func (a *App) selectMenuItem() (tea.Model, tea.Cmd) {
 		a.gameModel = NewGameModel(20)
 		a.screen = ScreenSinglePlayer
 	case 1: // Multiplayer
+		a.multiplayerMenu = NewMultiplayerMenuModel()
 		a.screen = ScreenMultiplayerMenu
 	case 2: // History
-		// TODO: Show history
+		a.historyModel = NewHistoryModel(a.history)
+		a.screen = ScreenMenu
 	case 3: // Quit
 		a.quitting = true
 		return a, tea.Quit
@@ -118,8 +162,12 @@ func (a *App) handleGameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.lastStats = a.gameModel.Stats()
 		a.resultsModel = NewResultsModel(a.lastStats)
 		a.screen = ScreenResults
+
+		// Save to history
+		if a.history != nil {
+			a.history.SaveSinglePlayer(a.lastStats)
+		}
 	} else if finished {
-		// Game aborted (e.g. Esc pressed)
 		a.screen = ScreenMenu
 	}
 	return a, cmd
@@ -130,6 +178,194 @@ func (a *App) handleResultsInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.screen = ScreenMenu
 	}
 	return a, nil
+}
+
+func (a *App) handleMultiplayerMenuInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.multiplayerMenu == nil {
+		a.screen = ScreenMenu
+		return a, nil
+	}
+
+	selected, back := a.multiplayerMenu.Update(msg)
+	if back {
+		a.screen = ScreenMenu
+	} else if selected == 0 {
+		// Create Room
+		a.createRoom()
+	} else if selected == 1 {
+		// Join Room
+		a.joinModel = NewJoinRoomModel()
+		a.screen = ScreenJoinRoom
+	}
+	return a, nil
+}
+
+func (a *App) handleCreateRoomInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	return a, nil
+}
+
+func (a *App) handleJoinRoomInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	code, name, cancel, cmd := a.joinModel.Update(msg)
+	if cancel {
+		a.screen = ScreenMultiplayerMenu
+	} else if code != "" && name != "" {
+		a.playerName = name
+		a.joinRoom(code)
+	}
+	return a, cmd
+}
+
+func (a *App) handleLobbyInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.lobbyModel == nil {
+		a.screen = ScreenMultiplayerMenu
+		return a, nil
+	}
+
+	start, leave := a.lobbyModel.Update(msg)
+	if leave {
+		a.leaveRoom()
+		a.screen = ScreenMultiplayerMenu
+	} else if start {
+		a.startMultiplayerGame()
+	}
+	return a, nil
+}
+
+func (a *App) handleMultiplayerGameInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if a.multiplayerGame == nil {
+		a.screen = ScreenLobby
+		return a, nil
+	}
+
+	finished, progress := a.multiplayerGame.Update(msg)
+
+	// Send progress to server
+	if a.server != nil {
+		a.server.BroadcastAll(network.MsgGameState, network.GameStatePayload{
+			Players: []network.PlayerProgressPayload{progress},
+		})
+	} else if a.client != nil {
+		a.client.SendProgress(progress.Position, progress.Correct, progress.Incorrect, progress.WPM)
+	}
+
+	if finished {
+		a.finishMultiplayerGame()
+	}
+	return a, nil
+}
+
+// Multiplayer helper methods
+
+func (a *App) createRoom() {
+	a.roomCode = signaling.GenerateRoomCode()
+	a.roomName = a.playerName + "'s Room"
+
+	// Start TCP server
+	server, err := network.NewServer(network.ServerConfig{
+		RoomCode:   a.roomCode,
+		RoomName:   a.roomName,
+		MaxPlayers: 8,
+		Port:       0, // Random available port
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to create server: %v\n", err)
+		a.screen = ScreenMultiplayerMenu
+		return
+	}
+
+	a.server = server
+	a.server.Start()
+
+	// Publish to Firebase
+	ip := a.getServerIP()
+	err = a.firebase.CreateRoom(&signaling.Room{
+		Code:       a.roomCode,
+		MasterIP:   ip,
+		MasterName: a.playerName,
+		RoomName:   a.roomName,
+		MaxPlayers: 8,
+		Players:    1,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Failed to publish room: %v\n", err)
+	}
+
+	// Create lobby with master
+	a.lobbyModel = NewLobbyModel(a.roomCode, a.roomName, true, 8)
+	a.lobbyModel.SetPlayers([]network.PlayerInfo{{ID: a.playerID, Name: a.playerName}})
+	a.screen = ScreenLobby
+}
+
+func (a *App) joinRoom(code string) {
+	// Get room from Firebase
+	room, err := a.firebase.GetRoom(code)
+	if err != nil {
+		a.joinModel.SetError("Room not found")
+		return
+	}
+
+	// Connect to server
+	client, err := network.NewClient(room.MasterIP, a.playerName)
+	if err != nil {
+		a.joinModel.SetError("Failed to connect: " + err.Error())
+		return
+	}
+
+	a.client = client
+	a.client.Start()
+
+	// Wait for room joined
+	// For simplicity, we'll show lobby immediately
+	a.lobbyModel = NewLobbyModel(room.Code, room.RoomName, false, room.MaxPlayers)
+	a.screen = ScreenLobby
+}
+
+func (a *App) leaveRoom() {
+	a.cleanupMultiplayer()
+}
+
+func (a *App) startMultiplayerGame() {
+	text := generateGameText()
+
+	if a.server != nil {
+		// Convert []*Player to []PlayerInfo
+		players := a.server.GetPlayers()
+		playerInfos := make([]network.PlayerInfo, len(players))
+		for i, p := range players {
+			playerInfos[i] = network.PlayerInfo{ID: p.ID, Name: p.Name}
+		}
+
+		// Master starts game
+		a.multiplayerGame = NewMultiplayerGameModel(text, a.playerID, playerInfos)
+		a.server.BroadcastAll(network.MsgGameStart, network.GameStartPayload{
+			Text:      text,
+			Countdown: 3,
+		})
+		a.screen = ScreenMultiplayerGame
+	}
+}
+
+func (a *App) finishMultiplayerGame() {
+	a.screen = ScreenResults
+	a.cleanupMultiplayer()
+}
+
+func (a *App) cleanupMultiplayer() {
+	if a.server != nil {
+		a.server.Close()
+		a.server = nil
+	}
+	if a.client != nil {
+		a.client.Close()
+		a.client = nil
+	}
+}
+
+func (a *App) getServerIP() string {
+	if ip, err := network.GetPublicIP(); err == nil {
+		return ip + ":" + a.server.Addr().String()
+	}
+	return a.server.Addr().String()
 }
 
 // View implements tea.Model
@@ -150,7 +386,23 @@ func (a *App) View() string {
 			return a.resultsModel.View()
 		}
 	case ScreenMultiplayerMenu:
-		return "Multiplayer coming soon!\n\n" + HelpStyle.Render("Press q to quit")
+		if a.multiplayerMenu != nil {
+			return a.multiplayerMenu.View()
+		}
+	case ScreenCreateRoom:
+		return "Creating room...\n"
+	case ScreenJoinRoom:
+		if a.joinModel != nil {
+			return a.joinModel.View()
+		}
+	case ScreenLobby:
+		if a.lobbyModel != nil {
+			return a.lobbyModel.View()
+		}
+	case ScreenMultiplayerGame:
+		if a.multiplayerGame != nil {
+			return a.multiplayerGame.View()
+		}
 	}
 	return "Screen not implemented\n"
 }
@@ -169,4 +421,9 @@ func (a *App) renderMenu() string {
 	s += "\n" + HelpStyle.Render("↑/↓: navigate • enter: select • q: quit")
 
 	return s
+}
+
+func generateGameText() string {
+	g := game.NewGame(20)
+	return g.Target
 }
