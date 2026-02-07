@@ -12,16 +12,18 @@ import (
 type LobbyModel struct {
 	roomCode   string
 	roomName   string
+	serverIP   string
 	isMaster   bool
 	players    []network.PlayerInfo
 	maxPlayers int
 	canStart   bool
 }
 
-func NewLobbyModel(roomCode, roomName string, isMaster bool, maxPlayers int) *LobbyModel {
+func NewLobbyModel(roomCode, roomName, serverIP string, isMaster bool, maxPlayers int) *LobbyModel {
 	return &LobbyModel{
 		roomCode:   roomCode,
 		roomName:   roomName,
+		serverIP:   serverIP,
 		isMaster:   isMaster,
 		maxPlayers: maxPlayers,
 	}
@@ -53,7 +55,14 @@ func (l *LobbyModel) View() string {
 		Bold(true).
 		Padding(0, 1)
 	b.WriteString("Room Code: " + codeStyle.Render(l.roomCode) + "\n")
-	b.WriteString(HelpStyle.Render(l.roomName) + "\n\n")
+	b.WriteString(HelpStyle.Render(l.roomName) + "\n")
+
+	// Show server address in local mode
+	if l.serverIP != "" {
+		b.WriteString(codeStyle.Render("IP: "+l.serverIP) + "\n")
+	}
+
+	b.WriteString("\n")
 	b.WriteString(fmt.Sprintf("Players (%d/%d):\n", len(l.players), l.maxPlayers))
 	for i, p := range l.players {
 		prefix := "  "

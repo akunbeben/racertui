@@ -11,6 +11,7 @@ type Config struct {
 	FirebaseURL string `json:"firebase_url"`
 	WordCount   int    `json:"word_count"`
 	MaxPlayers  int    `json:"max_players"`
+	LocalMode   bool   `json:"local_mode"`
 }
 
 func DefaultConfig() *Config {

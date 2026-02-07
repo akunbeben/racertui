@@ -2,7 +2,9 @@ package tui
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"time"
 
 	"github.com/akunbeben/racertui/internal/config"
 	"github.com/akunbeben/racertui/internal/game"
@@ -41,18 +43,20 @@ type App struct {
 	lastStats    game.Stats
 
 	// Multiplayer state
-	firebase        *signaling.Firebase
-	server          *network.Server
-	client          *network.Client
-	roomCode        string
-	roomName        string
-	playerID        string
-	playerName      string
-	multiplayerGame *MultiplayerGameModel
-	lobbyModel      *LobbyModel
-	joinModel       *JoinRoomModel
-	multiplayerMenu *MultiplayerMenuModel
-	historyModel    *HistoryModel
+	firebase           *signaling.Firebase
+	firebaseConfigured bool
+	localMode          bool
+	server             *network.Server
+	client             *network.Client
+	roomCode           string
+	roomName           string
+	playerID           string
+	playerName         string
+	multiplayerGame    *MultiplayerGameModel
+	lobbyModel         *LobbyModel
+	joinModel          *JoinRoomModel
+	multiplayerMenu    *MultiplayerMenuModel
+	historyModel       *HistoryModel
 
 	// Storage
 	history *storage.History
@@ -61,15 +65,22 @@ type App struct {
 // NewApp creates a new application
 func NewApp() *App {
 	cfg, _ := config.Load()
+
 	fb := signaling.NewFirebase(cfg.FirebaseURL)
+	fbConfigured := cfg.FirebaseURL != ""
+
+	// Auto-detect local mode
+	localMode := !fbConfigured
 
 	h, _ := storage.NewHistory()
 
 	return &App{
-		screen:    ScreenMenu,
-		menuItems: []string{"Single Player", "Multiplayer", "History", "Quit"},
-		firebase:  fb,
-		history:   h,
+		screen:             ScreenMenu,
+		menuItems:          []string{"Single Player", "Multiplayer", "History", "Quit"},
+		firebase:           fb,
+		firebaseConfigured: fbConfigured,
+		localMode:          localMode,
+		history:            h,
 	}
 }
 
@@ -194,7 +205,7 @@ func (a *App) handleMultiplayerMenuInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		a.createRoom()
 	} else if selected == 1 {
 		// Join Room
-		a.joinModel = NewJoinRoomModel()
+		a.joinModel = NewJoinRoomModel(a.localMode)
 		a.screen = ScreenJoinRoom
 	}
 	return a, nil
@@ -205,12 +216,15 @@ func (a *App) handleCreateRoomInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (a *App) handleJoinRoomInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	code, name, cancel, cmd := a.joinModel.Update(msg)
+	code, address, name, cancel, cmd := a.joinModel.Update(msg)
 	if cancel {
 		a.screen = ScreenMultiplayerMenu
 	} else if code != "" && name != "" {
 		a.playerName = name
-		a.joinRoom(code)
+		a.joinRoomByCode(code)
+	} else if address != "" && name != "" {
+		a.playerName = name
+		a.joinRoomByAddress(address)
 	}
 	return a, cmd
 }
@@ -265,7 +279,7 @@ func (a *App) createRoom() {
 		RoomCode:   a.roomCode,
 		RoomName:   a.roomName,
 		MaxPlayers: 8,
-		Port:       0, // Random available port
+		Port:       0,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to create server: %v\n", err)
@@ -276,27 +290,36 @@ func (a *App) createRoom() {
 	a.server = server
 	a.server.Start()
 
-	// Publish to Firebase
-	ip := a.getServerIP()
-	err = a.firebase.CreateRoom(&signaling.Room{
-		Code:       a.roomCode,
-		MasterIP:   ip,
-		MasterName: a.playerName,
-		RoomName:   a.roomName,
-		MaxPlayers: 8,
-		Players:    1,
-	})
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Failed to publish room: %v\n", err)
+	// Wait for server to be ready
+	time.Sleep(100 * time.Millisecond)
+
+	if a.firebase != nil && a.firebaseConfigured && !a.localMode {
+		// Online mode - publish to Firebase
+		ip := a.getServerIP()
+		err = a.firebase.CreateRoom(&signaling.Room{
+			Code:       a.roomCode,
+			MasterIP:   ip,
+			MasterName: a.playerName,
+			RoomName:   a.roomName,
+			MaxPlayers: 8,
+			Players:    1,
+		})
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Failed to publish room: %v\n", err)
+		}
 	}
 
-	// Create lobby with master
-	a.lobbyModel = NewLobbyModel(a.roomCode, a.roomName, true, 8)
+	// Create lobby with master - show IP:port in local mode
+	serverIP := ""
+	if a.localMode {
+		serverIP = a.getServerIP()
+	}
+	a.lobbyModel = NewLobbyModel(a.roomCode, a.roomName, serverIP, true, 8)
 	a.lobbyModel.SetPlayers([]network.PlayerInfo{{ID: a.playerID, Name: a.playerName}})
 	a.screen = ScreenLobby
 }
 
-func (a *App) joinRoom(code string) {
+func (a *App) joinRoomByCode(code string) {
 	// Get room from Firebase
 	room, err := a.firebase.GetRoom(code)
 	if err != nil {
@@ -316,7 +339,23 @@ func (a *App) joinRoom(code string) {
 
 	// Wait for room joined
 	// For simplicity, we'll show lobby immediately
-	a.lobbyModel = NewLobbyModel(room.Code, room.RoomName, false, room.MaxPlayers)
+	a.lobbyModel = NewLobbyModel(room.Code, room.RoomName, room.MasterIP, false, room.MaxPlayers)
+	a.screen = ScreenLobby
+}
+
+func (a *App) joinRoomByAddress(address string) {
+	// Connect directly to server address
+	client, err := network.NewClient(address, a.playerName)
+	if err != nil {
+		a.joinModel.SetError("Failed to connect: " + err.Error())
+		return
+	}
+
+	a.client = client
+	a.client.Start()
+
+	// For local mode, show address as room identifier
+	a.lobbyModel = NewLobbyModel(address, "Local Game", address, false, 8)
 	a.screen = ScreenLobby
 }
 
@@ -362,10 +401,16 @@ func (a *App) cleanupMultiplayer() {
 }
 
 func (a *App) getServerIP() string {
-	if ip, err := network.GetPublicIP(); err == nil {
-		return ip + ":" + a.server.Addr().String()
+	addr := a.server.Addr().String()
+	_, port, _ := net.SplitHostPort(addr)
+	if a.localMode {
+		// Local mode: show localhost
+		return "localhost:" + port
 	}
-	return a.server.Addr().String()
+	if ip, err := network.GetPublicIP(); err == nil {
+		return net.JoinHostPort(ip, port)
+	}
+	return addr
 }
 
 // View implements tea.Model

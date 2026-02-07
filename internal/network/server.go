@@ -39,7 +39,7 @@ type Player struct {
 
 // NewServer creates a new game server
 func NewServer(cfg ServerConfig) (*Server, error) {
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
+	listener, err := net.Listen("tcp", "0.0.0.0:"+fmt.Sprintf("%d", cfg.Port))
 	if err != nil {
 		return nil, fmt.Errorf("listen: %w", err)
 	}
