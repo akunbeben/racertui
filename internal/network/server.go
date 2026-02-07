@@ -3,8 +3,6 @@ package network
 import (
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net"
 	"sync"
 	"time"
@@ -12,213 +10,217 @@ import (
 	"github.com/google/uuid"
 )
 
-// ServerConfig holds configuration for the TCP server
+// ServerConfig configures the server
 type ServerConfig struct {
-	Port int
-	// Add other config fields if necessary, e.g., MaxPlayers
+	RoomCode   string
+	RoomName   string
+	MaxPlayers int
+	Port       int
 }
 
-// Client represents a connected player
-type Client struct {
-	Conn net.Conn
+// Server is a TCP game server (room master)
+type Server struct {
+	listener   net.Listener
+	players    map[string]*Player
+	playersMu  sync.RWMutex
+	roomCode   string
+	roomName   string
+	maxPlayers int
+	onMessage  func(playerID string, msg *Message)
+	closed     bool
+}
+
+// Player represents a connected player
+type Player struct {
 	ID   string
 	Name string
+	Conn net.Conn
 }
 
-// Server acts as the Room Master
-type Server struct {
-	cfg      ServerConfig
-	listener net.Listener
-	clients  map[string]*Client
-	mu       sync.RWMutex
-	quit     chan struct{}
-}
-
-// NewServer creates a new TCP server instance
-func NewServer(cfg ServerConfig) *Server {
-	return &Server{
-		cfg:     cfg,
-		clients: make(map[string]*Client),
-		quit:    make(chan struct{}),
-	}
-}
-
-// Start begins listening for incoming connections
-func (s *Server) Start() error {
-	addr := fmt.Sprintf(":%d", s.cfg.Port)
-	ln, err := net.Listen("tcp", addr)
+// NewServer creates a new game server
+func NewServer(cfg ServerConfig) (*Server, error) {
+	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
 	if err != nil {
-		return fmt.Errorf("failed to listen on %s: %w", addr, err)
+		return nil, fmt.Errorf("listen: %w", err)
 	}
-	s.listener = ln
 
-	log.Printf("Room Master listening on %s", addr)
+	return &Server{
+		listener:   listener,
+		players:    make(map[string]*Player),
+		roomCode:   cfg.RoomCode,
+		roomName:   cfg.RoomName,
+		maxPlayers: cfg.MaxPlayers,
+	}, nil
+}
 
+// Addr returns the server address
+func (s *Server) Addr() net.Addr {
+	return s.listener.Addr()
+}
+
+// OnMessage sets the message handler
+func (s *Server) OnMessage(fn func(playerID string, msg *Message)) {
+	s.onMessage = fn
+}
+
+// Start begins accepting connections
+func (s *Server) Start() {
+	go s.acceptLoop()
+}
+
+func (s *Server) acceptLoop() {
 	for {
-		conn, err := ln.Accept()
+		conn, err := s.listener.Accept()
 		if err != nil {
-			select {
-			case <-s.quit:
-				return nil
-			default:
-				log.Printf("Error accepting connection: %v", err)
-				continue
+			if s.closed {
+				return
 			}
+			continue
 		}
-
 		go s.handleConnection(conn)
 	}
 }
 
-// handleConnection manages the lifecycle of a client connection
 func (s *Server) handleConnection(conn net.Conn) {
 	defer conn.Close()
 
-	// 1. Handshake Phase
-	// Set a deadline for the handshake to prevent hanging connections
+	// Wait for join message
 	conn.SetReadDeadline(time.Now().Add(10 * time.Second))
 	msg, err := ReadMessage(conn)
 	if err != nil {
-		log.Printf("Handshake read error: %v", err)
 		return
 	}
-	conn.SetReadDeadline(time.Time{}) // Clear deadline
+	conn.SetReadDeadline(time.Time{})
 
 	if msg.Type != MsgJoinRoom {
-		log.Printf("Unexpected handshake message type: %s", msg.Type)
-		Send(conn, MsgError, ErrorPayload{
-			Code:    "INVALID_HANDSHAKE",
-			Message: fmt.Sprintf("Expected %s, got %s", MsgJoinRoom, msg.Type),
-		})
+		Send(conn, MsgError, ErrorPayload{Code: "invalid_message", Message: "expected join_room"})
 		return
 	}
 
-	var joinPayload JoinRoomPayload
-	if err := json.Unmarshal(msg.Payload, &joinPayload); err != nil {
-		log.Printf("Invalid join payload: %v", err)
-		Send(conn, MsgError, ErrorPayload{
-			Code:    "INVALID_PAYLOAD",
-			Message: "Invalid join payload structure",
-		})
+	// Parse payload - MsgJoinRoom.Payload is json.RawMessage
+	if msg.Payload == nil {
+		Send(conn, MsgError, ErrorPayload{Code: "invalid_payload", Message: "missing payload"})
+		return
+	}
+	var payload JoinRoomPayload
+	if err := json.Unmarshal(msg.Payload, &payload); err != nil {
+		Send(conn, MsgError, ErrorPayload{Code: "invalid_payload", Message: err.Error()})
 		return
 	}
 
-	// Create new client
-	playerID := uuid.New().String()
-	client := &Client{
+	playerName := payload.PlayerName
+	if playerName == "" {
+		playerName = "Anonymous"
+	}
+
+	// Check room capacity
+	s.playersMu.Lock()
+	if len(s.players) >= s.maxPlayers {
+		s.playersMu.Unlock()
+		Send(conn, MsgError, ErrorPayload{Code: "room_full", Message: "room is full"})
+		return
+	}
+
+	player := &Player{
+		ID:   uuid.New().String(),
+		Name: playerName,
 		Conn: conn,
-		ID:   playerID,
-		Name: joinPayload.PlayerName,
 	}
+	s.players[player.ID] = player
+	s.playersMu.Unlock()
 
-	// Register client safely
-	s.mu.Lock()
-	s.clients[playerID] = client
-
-	// Prepare list of existing players for the new client
-	existingPlayers := make([]PlayerInfo, 0, len(s.clients))
-	for _, c := range s.clients {
-		existingPlayers = append(existingPlayers, PlayerInfo{
-			ID:   c.ID,
-			Name: c.Name,
-		})
-	}
-	s.mu.Unlock()
-
-	// 2. Send success response (RoomJoined)
-	err = Send(conn, MsgRoomJoined, RoomJoinedPayload{
-		PlayerID: playerID,
-		Players:  existingPlayers,
+	// Send room joined
+	Send(conn, MsgRoomJoined, RoomJoinedPayload{
+		PlayerID: player.ID,
+		Players:  s.getPlayerList(),
 	})
-	if err != nil {
-		log.Printf("Failed to send room_joined to %s: %v", playerID, err)
-		return
-	}
 
-	// 3. Broadcast new player to existing clients
-	// We exclude the new player since they already got the list
+	// Broadcast player joined
 	s.Broadcast(MsgPlayerJoined, PlayerJoinedPayload{
-		Player: PlayerInfo{
-			ID:   playerID,
-			Name: joinPayload.PlayerName,
-		},
-	}, playerID)
+		Player: PlayerInfo{ID: player.ID, Name: player.Name},
+	}, player.ID)
 
-	log.Printf("Player joined: %s (%s)", joinPayload.PlayerName, playerID)
-
-	// 4. Message Loop
-	defer func() {
-		s.mu.Lock()
-		delete(s.clients, playerID)
-		s.mu.Unlock()
-
-		// Notify others that player left
-		s.Broadcast(MsgPlayerLeft, PlayerLeftPayload{PlayerID: playerID}, "")
-		log.Printf("Player left: %s (%s)", joinPayload.PlayerName, playerID)
-	}()
-
+	// Message loop
 	for {
 		msg, err := ReadMessage(conn)
 		if err != nil {
-			if err != io.EOF {
-				log.Printf("Read error from %s: %v", playerID, err)
-			}
-			return
+			break
 		}
 
-		// Here we would handle game-specific messages from the client
-		// For now, we just log them or ignore them as per the current task scope.
-		// If needed, we can implement specific handlers or relay logic here.
-		// E.g., relaying chat or game progress.
-
-		// For example, if we receive progress updates, we might broadcast them
-		if msg.Type == MsgPlayerProgress {
-			var progress PlayerProgressPayload
-			if err := json.Unmarshal(msg.Payload, &progress); err == nil {
-				// Ensure the ID matches the sender to prevent spoofing
-				progress.PlayerID = playerID
-				s.Broadcast(MsgPlayerProgress, progress, playerID)
-			}
-		} else if msg.Type == MsgPlayerFinished {
-			var finished PlayerFinishedPayload
-			if err := json.Unmarshal(msg.Payload, &finished); err == nil {
-				finished.PlayerID = playerID
-				s.Broadcast(MsgPlayerFinished, finished, playerID)
-			}
+		if s.onMessage != nil {
+			s.onMessage(player.ID, msg)
 		}
 	}
+
+	// Cleanup
+	s.playersMu.Lock()
+	delete(s.players, player.ID)
+	s.playersMu.Unlock()
+
+	s.Broadcast(MsgPlayerLeft, PlayerLeftPayload{PlayerID: player.ID}, "")
 }
 
-// Broadcast sends a message to all connected clients, optionally excluding one
+// Broadcast sends a message to all players except excludeID
 func (s *Server) Broadcast(msgType MessageType, payload interface{}, excludeID string) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.playersMu.RLock()
+	defer s.playersMu.RUnlock()
 
-	for id, client := range s.clients {
-		if id == excludeID {
-			continue
-		}
-
-		if err := Send(client.Conn, msgType, payload); err != nil {
-			// In a real server, we might want to disconnect the client if sending fails repeatedly
-			log.Printf("Failed to broadcast to %s: %v", id, err)
+	for id, player := range s.players {
+		if id != excludeID {
+			Send(player.Conn, msgType, payload)
 		}
 	}
 }
 
-// Close shuts down the server
+// BroadcastAll sends to all players
+func (s *Server) BroadcastAll(msgType MessageType, payload interface{}) {
+	s.Broadcast(msgType, payload, "")
+}
+
+// PlayerCount returns current player count
+func (s *Server) PlayerCount() int {
+	s.playersMu.RLock()
+	defer s.playersMu.RUnlock()
+	return len(s.players)
+}
+
+// GetPlayers returns all players
+func (s *Server) GetPlayers() []*Player {
+	s.playersMu.RLock()
+	defer s.playersMu.RUnlock()
+	result := make([]*Player, 0, len(s.players))
+	for _, p := range s.players {
+		result = append(result, p)
+	}
+	return result
+}
+
+func (s *Server) getPlayerList() []PlayerInfo {
+	s.playersMu.RLock()
+	defer s.playersMu.RUnlock()
+	result := make([]PlayerInfo, 0, len(s.players))
+	for _, p := range s.players {
+		result = append(result, PlayerInfo{ID: p.ID, Name: p.Name})
+	}
+	return result
+}
+
+// Close shuts down the server and all player connections
 func (s *Server) Close() error {
-	close(s.quit)
-	if s.listener != nil {
-		return s.listener.Close()
+	s.playersMu.Lock()
+	if s.closed {
+		s.playersMu.Unlock()
+		return nil
 	}
+	s.closed = true
 
-	// Close all client connections
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, client := range s.clients {
-		client.Conn.Close()
+	// Close all player connections first
+	for _, player := range s.players {
+		player.Conn.Close()
 	}
+	s.players = make(map[string]*Player)
+	s.playersMu.Unlock()
 
-	return nil
+	// Close the listener
+	return s.listener.Close()
 }
